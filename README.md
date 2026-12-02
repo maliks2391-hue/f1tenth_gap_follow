@@ -1,142 +1,139 @@
-# F1TENTH Reactive Controller — Follow-the-Gap
+# F1TENTH Zandvoort — Follow-the-Gap Controller
 
-**Competition track:** Zandvoort  
+**Assigned track:** Zandvoort  
 **Middleware:** ROS 2 Humble  
 **Language:** Python 3  
-**Controller:** Follow-the-Gap using LiDAR (/scan) and Ackermann drive commands (/drive)
+**Simulator:** F1TENTH Gym ROS
 
 ## Demonstration video
 
-[Watch the F1TENTH controller demonstration on YouTube](https://youtu.be/nywg761yIbc)
+[Watch the F1TENTH demonstration on YouTube](https://youtu.be/nywg761yIbc)
 
-The assignment asks the demonstration to show the vehicle on the assigned track, the lap counter, and the lap-time display. Ensure those items are visible in the submitted video.
+The submitted video should clearly show the car driving on the Zandvoort track, the lap counter, and lap-time evidence.
 
 ## Project objective
 
-This project implements a reactive autonomous-driving controller for the F1TENTH simulator. The controller processes LiDAR measurements, identifies a navigable free-space gap, steers toward the selected gap, and adjusts commanded speed according to steering demand.
+This project uses a LiDAR-based Follow-the-Gap controller to drive the F1TENTH vehicle around the Zandvoort circuit. The controller reads LaserScan data, finds a navigable free-space region, selects a target direction, smooths steering commands, and changes commanded speed according to steering demand.
 
-The competition brief describes two performance challenges:
+The assignment performance goals are 10 collision-free laps and a fast lap time. These goals must be demonstrated by actual simulator output and evidence; the existence of a lap recorder or a configured target of 10 laps is not proof that the run was completed successfully.
 
-1. Complete 10 consecutive laps without colliding with track walls.
-2. Achieve the fastest lap time.
+## Project files
 
-Performance results should be reported from the actual simulator run and evidence. This README does not claim a lap count, collision-free result, or fastest-lap time unless supported by the demonstration or recorded results.
+The local working workspace contains the following relevant files:
 
-## Repository contents
-
-| File | Purpose |
+| Local path | Purpose |
 |---|---|
-| gap_follow_node.py | ROS 2 Follow-the-Gap controller, LiDAR processing, drive publishing, lap counter and lap-time logging |
-| README.md | Project overview, algorithm description and run instructions |
+| `src/f1tenth_gym_ros/maps/Zandvoort_map.yaml` | Original Zandvoort map metadata |
+| `src/f1tenth_gym_ros/maps/Zandvoort_map.png` | Original Zandvoort map image |
+| `submission/gap_node.py` | Current SafeGap LiDAR controller |
+| `submission/lap_recorder.py` | Separate lap counter, lap timer, collision monitor and report writer |
+| `assignment_results/lap_times.csv` | Recorded lap data, if produced by a run |
+| `assignment_results/final_report.txt` | Summary report, if produced by a run |
 
-## Controller architecture
+The repository's original top-level `gap_follow_node.py` is an earlier controller version. The current working controller described below is `submission/gap_node.py`.
 
-The node is named follow_the_gap_node and uses these ROS topics:
+## Current controller: SafeGap
+
+The current local controller defines a ROS 2 node named `safe_gap_controller`.
 
 | Topic | Message type | Direction | Purpose |
 |---|---|---|---|
-| /scan | sensor_msgs/msg/LaserScan | Subscribe | LiDAR ranges and scan angles |
-| /ego_racecar/odom | nav_msgs/msg/Odometry | Subscribe | Vehicle position for lap detection |
-| /drive | ackermann_msgs/msg/AckermannDriveStamped | Publish | Steering angle and target speed |
+| `/scan` | `sensor_msgs/msg/LaserScan` | Subscribe | LiDAR scan |
+| `/drive` | `ackermann_msgs/msg/AckermannDriveStamped` | Publish | Steering and speed command |
 
-### Follow-the-Gap algorithm
+### Algorithm
 
-1. **Read LiDAR data.** The node receives the scan from /scan.
-2. **Preprocess ranges.** NaN values are replaced with zero, infinite values are capped at the configured detection distance, and a moving-average filter smooths the readings.
-3. **Limit the field of view.** The controller considers a forward field of view of ±75 degrees.
-4. **Find the nearest obstacle.** The closest valid LiDAR return inside the field of view is identified.
-5. **Create a safety bubble.** A configurable number of scan indices around the nearest obstacle are set to zero so the selected path avoids that region.
-6. **Find the largest free gap.** Contiguous non-zero ranges are evaluated and the largest available gap is selected.
-7. **Choose a target.** The controller selects the index with the greatest range within the chosen gap and converts that index to a steering angle.
-8. **Set speed according to steering.** The configured maximum speed is used for small steering angles, a reduced speed for medium steering angles, and the minimum speed for larger steering angles.
-9. **Publish the command.** The steering angle is limited to ±0.4189 rad and the resulting speed and steering command are published to /drive.
+1. Convert incoming LiDAR ranges to a NumPy array.
+2. Replace NaN values with zero, positive infinity with 8.0 m, and clip ranges to 0.05–8.0 m.
+3. Ignore the outer 80 scan samples at each side.
+4. Find the nearest scan return and clear a safety bubble around it. Bubble size is calculated from a 0.4 m clearance distance and the scan angular resolution, bounded between 5 and 30 indices.
+5. Mark ranges greater than 1.5 m as free.
+6. Find the longest contiguous free-space segment.
+7. Select the maximum-range point in that segment as the target. If no sufficiently large gap is found, aim forward.
+8. Convert the target scan angle to steering, apply a gain of 0.6, clip it to ±0.35 rad, and smooth it using 80% of the previous steering and 20% of the new steering.
+9. Command 2.0, 3.0, or 4.0 m/s depending on steering magnitude.
 
-### Current controller parameters
+### Current controller settings
 
-The following values are defined in gap_follow_node.py:
-
-| Parameter | Value |
+| Setting | Value |
 |---|---:|
-| LiDAR safety-bubble radius | 8 scan indices |
-| Moving-average window | 5 samples |
-| Maximum LiDAR detection distance | 5.0 m |
-| Forward field of view | ±75° |
-| Maximum commanded speed | 6.5 m/s |
-| Minimum commanded speed | 2.2 m/s |
-| Maximum steering magnitude | 0.4189 rad |
-| Lap start-zone entry threshold | 1.5 m |
-| Lap start-zone re-arm threshold | 2.5 m |
+| LiDAR range clipping | 0.05–8.0 m |
+| Ignored scan samples | 80 at each edge |
+| Safety-bubble clearance basis | 0.4 m |
+| Safety-bubble index limits | 5–30 |
+| Free-space threshold | 1.5 m |
+| Steering gain | 0.6 |
+| Steering limit | ±0.35 rad |
+| Steering smoothing | 0.8 previous + 0.2 new |
+| Speed commands | 2.0 / 3.0 / 4.0 m/s |
 
-These are controller command settings, not proof that the vehicle achieves those speeds in every part of the track.
+These are commanded speeds, not measured vehicle speeds. The car's actual speed and stability must be checked in the simulator.
 
-## Lap counter and lap timer
+## Lap counter and timer
 
-The same ROS 2 node subscribes to /ego_racecar/odom and uses the vehicle's x and y position to track distance from the initially recorded start position.
+The separate local file `submission/lap_recorder.py` defines a node named `lap_recorder`. It subscribes to:
 
-- The start/finish reference is initialized from the first odometry position.
-- The node uses a 1.5 m start-zone threshold and a 2.5 m re-arm threshold.
-- The lap counter is printed in the ROS 2 log.
-- Elapsed time is measured with the ROS clock and printed when a lap is registered.
-- The node prints a target-completion message when its lap counter reaches 10.
+- `/ego_racecar/odom` for position, heading and measured speed.
+- `/drive` to track the maximum commanded speed.
+- `/ego_collision` to detect a collision.
 
-**Validation note:** Lap detection depends on the simulator's starting pose and on the vehicle leaving and returning to the configured start zone. Check the log against actual vehicle movement before treating the count and times as final competition results.
+It publishes zero-speed commands to `/drive` and a stop signal on `/lap_run_stop` when the run ends. The recorder is configured for 10 laps and a 300-second time limit. It writes:
 
-## Requirements
+- `assignment_results/lap_times.csv`
+- `assignment_results/final_report.txt`
 
-- Ubuntu with ROS 2 Humble
-- Python 3
-- NumPy
-- F1TENTH Gym ROS simulator and its dependencies
-- Simulator running with /scan, /ego_racecar/odom and /drive topics
+Lap detection uses a start-position corridor, heading alignment, and a minimum accumulated lap distance. Validate the counter against the vehicle's actual path and the simulator collision monitor before reporting the result.
 
-## Run the controller
+## Run on Zandvoort
 
-Start the F1TENTH simulator and load the assigned Zandvoort track first. In a new terminal:
+Start the simulator with the Zandvoort map selected. In separate terminals, source the ROS environment and use the same domain ID in each terminal:
 
 ```bash
 source /opt/ros/humble/setup.bash
 export ROS_DOMAIN_ID=13
-
-# Source the simulator workspace if it is built in this location:
 source ~/F1Tenth-Repository/install/setup.bash
-
-# Run from the directory containing gap_follow_node.py:
-python3 gap_follow_node.py
 ```
 
-If your workspace is in a different directory, change the workspace setup path to match your installation.
+Run the controller:
 
-To check that the simulator topics are available, use another terminal:
+```bash
+cd ~/F1Tenth-Repository
+python3 submission/gap_node.py
+```
+
+Run the lap recorder in another terminal:
 
 ```bash
 source /opt/ros/humble/setup.bash
 export ROS_DOMAIN_ID=13
-ros2 topic list
+cd ~/F1Tenth-Repository
+python3 submission/lap_recorder.py
 ```
 
-## Suggested evidence for the submission
+Check that the simulator topics are active before starting a run:
 
-The assignment's Part B evidence rubric asks for documentation, a lap counter, a lap timer and video evidence. The following evidence makes those items easy to verify:
+```bash
+ros2 topic list
+ros2 topic echo /ego_collision
+```
 
-- A screenshot or log showing the lap counter progressing.
-- A screenshot or log showing individual lap times.
-- A video view showing the vehicle on the assigned track and the lap counter/time clearly.
-- Recorded results supporting any claim of 10 consecutive collision-free laps and the fastest lap.
+## Submission evidence checklist
+
+- GitHub documentation identifying Zandvoort and explaining the controller.
+- Controller source code and lap-recorder source code.
+- Lap counter output showing the count progressing.
+- Lap-time CSV and final report from the actual run.
+- Video evidence showing the vehicle on Zandvoort and the lap counter/time.
+- Evidence that the collision monitor remained active for any collision-free claim.
+
+No 10-lap completion, collision-free result, or fastest-lap time is claimed here until supported by run evidence.
 
 ## Individual project defence
 
-Be prepared to explain:
-
-- Why Follow-the-Gap is a reactive LiDAR-based method.
-- How the field of view and moving-average filter affect scan processing.
-- How the nearest-obstacle safety bubble works.
-- How the largest free gap and target steering index are selected.
-- How steering angle influences commanded speed.
-- How odometry is used for lap detection and timing.
-- The limitations of threshold-based lap detection and how you validated the results.
+Be prepared to explain LiDAR preprocessing, the nearest-obstacle safety bubble, free-gap selection, steering smoothing, speed selection, odometry-based lap detection, collision monitoring, and limitations of the lap-start corridor method.
 
 ## Author
 
 **Student:** Rehman Abdul  
-**Course project:** F1TENTH Reactive Controller Competition  
-**Track assigned:** Zandvoort
+**Project:** F1TENTH Follow-the-Gap  
+**Assigned track:** Zandvoort
